@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body } from '@nestjs/common';
+import { Controller, Get, Post, Body, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import * as nodemailer from 'nodemailer';
 import { SupabaseService } from './supabase.service';
 
@@ -107,5 +108,46 @@ export class AnniversaryController {
       return { success: false, error: error.message };
     }
     return { success: true, data };
+  }
+
+  @Post('upload')
+  @UseInterceptors(FileInterceptor('file'))
+  async uploadPhoto(@UploadedFile() file: any) {
+    const client = this.supabaseService.getClient();
+    if (!client) return { success: false, error: 'Database not initialized' };
+
+    try {
+      // 1. Upload to Storage using Admin Key
+      const fileExt = file.originalname.split('.').pop();
+      const fileName = `${Date.now()}.${fileExt}`;
+      const filePath = `memories/${fileName}`;
+
+      const { data: uploadData, error: uploadError } = await client.storage
+        .from('anniversary')
+        .upload(filePath, file.buffer, {
+          contentType: file.mimetype,
+          cacheControl: '3600',
+          upsert: false
+        });
+
+      if (uploadError) throw uploadError;
+
+      // 2. Get Public URL
+      const { data: { publicUrl } } = client.storage
+        .from('anniversary')
+        .getPublicUrl(filePath);
+
+      // 3. Save to Database
+      const { error: dbError } = await client
+        .from('photos')
+        .insert([{ url: publicUrl }]);
+
+      if (dbError) throw dbError;
+
+      return { success: true, url: publicUrl };
+    } catch (e) {
+      console.error('Upload error:', e.message);
+      return { success: false, error: e.message };
+    }
   }
 }
