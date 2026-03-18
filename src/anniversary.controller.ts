@@ -82,4 +82,30 @@ export class AnniversaryController {
       return { success: false, message: 'Failed to send emails', error: error.message };
     }
   }
+  @Get('photos')
+  async getPhotos() {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('photos')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
+  }
+
+  @Post('photos')
+  async addPhoto(@Body() body: { url: string }) {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('photos')
+      .insert([{ url: body.url }]);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
+  }
 }
