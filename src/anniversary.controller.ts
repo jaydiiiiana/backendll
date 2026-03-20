@@ -1,7 +1,8 @@
-import { Controller, Get, Post, Body, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { Controller, Get, Post, Body, UseInterceptors, UploadedFile, BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import * as nodemailer from 'nodemailer';
 import { SupabaseService } from './supabase.service';
+import { containsBadWords } from './utils/profanity-filter';
 
 @Controller('anniversary')
 export class AnniversaryController {
@@ -83,6 +84,7 @@ export class AnniversaryController {
       return { success: false, message: 'Failed to send emails', error: error.message };
     }
   }
+
   @Get('photos')
   async getPhotos() {
     const client = this.supabaseService.getClient();
@@ -150,4 +152,43 @@ export class AnniversaryController {
       return { success: false, error: e.message };
     }
   }
+
+  @Get('comments')
+  async getComments() {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('comments')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
+  }
+
+  @Post('comments')
+  async addComment(@Body() body: { nickname: string; comment: string }) {
+    if (!body.nickname || !body.comment) {
+      throw new BadRequestException('Nickname and comment are required');
+    }
+
+    if (containsBadWords(body.nickname) || containsBadWords(body.comment)) {
+      throw new BadRequestException('Please be kind! Your nickname or comment contains inappropriate words.');
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('comments')
+      .insert([{ 
+        nickname: body.nickname, 
+        comment: body.comment 
+      }]);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
+  }
 }
+
