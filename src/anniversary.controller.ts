@@ -116,13 +116,19 @@ export class AnniversaryController {
   @UseInterceptors(FileInterceptor('file'))
   async uploadPhoto(@UploadedFile() file: any) {
     const client = this.supabaseService.getClient();
-    if (!client) return { success: false, error: 'Database not initialized' };
+    if (!client) return { success: false, error: 'Database/Supabase not initialized. Check your environment variables.' };
+
+    if (!file) {
+      return { success: false, error: 'No file uploaded. Ensure the field name is "file".' };
+    }
 
     try {
       // 1. Upload to Storage using Admin Key
-      const fileExt = file.originalname.split('.').pop();
+      const fileExt = file.originalname.split('.').pop() || 'png';
       const fileName = `${Date.now()}.${fileExt}`;
       const filePath = `memories/${fileName}`;
+
+      console.log(`Uploading file ${fileName} to bucket 'anniversary'...`);
 
       const { data: uploadData, error: uploadError } = await client.storage
         .from('anniversary')
@@ -132,25 +138,75 @@ export class AnniversaryController {
           upsert: false
         });
 
-      if (uploadError) throw uploadError;
+      if (uploadError) {
+        console.error('Supabase Storage Error:', uploadError);
+        throw new Error(`Storage error: ${uploadError.message}. Make sure bucket "anniversary" exists and is public.`);
+      }
 
       // 2. Get Public URL
       const { data: { publicUrl } } = client.storage
         .from('anniversary')
         .getPublicUrl(filePath);
 
+      console.log('Got Public URL:', publicUrl);
+
       // 3. Save to Database
       const { error: dbError } = await client
         .from('photos')
-        .insert([{ url: publicUrl }]);
+        .insert([{ url: publicUrl, reactions: {} }]);
 
-      if (dbError) throw dbError;
+      if (dbError) {
+        console.error('Supabase DB Error:', dbError);
+        throw new Error(`Database error: ${dbError.message}. Make sure table "photos" exists.`);
+      }
 
       return { success: true, url: publicUrl };
     } catch (e) {
-      console.error('Upload error:', e.message);
+      console.error('Upload error details:', e);
       return { success: false, error: e.message };
     }
+  }
+
+  @Post('photos/react')
+  async addPhotoReaction(@Body() body: { photo_id: string; emoji: string; nickname: string }) {
+    if (!body.photo_id || !body.emoji || !body.nickname) {
+      throw new BadRequestException('Photo ID, emoji, and nickname are required');
+    }
+
+    const client = this.supabaseService.getClient();
+    
+    // First, fetch existing reactions
+    const { data: photos, error: fetchError } = await client
+      .from('photos')
+      .select('reactions')
+      .eq('id', body.photo_id)
+      .single();
+
+    if (fetchError || !photos) {
+      return { success: false, error: 'Photo not found' };
+    }
+
+    const currentReactions = photos.reactions || {};
+    const reactionList = currentReactions[body.emoji] || [];
+    const index = reactionList.indexOf(body.nickname);
+    
+    if (index > -1) {
+      reactionList.splice(index, 1);
+    } else {
+      reactionList.push(body.nickname);
+    }
+    
+    const updatedReactions = { ...currentReactions, [body.emoji]: reactionList };
+    
+    const { data, error } = await client
+      .from('photos')
+      .update({ reactions: updatedReactions })
+      .eq('id', body.photo_id);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
   }
 
   @Get('comments')
@@ -168,7 +224,7 @@ export class AnniversaryController {
   }
 
   @Post('comments')
-  async addComment(@Body() body: { nickname: string; comment: string }) {
+  async addComment(@Body() body: { nickname: string; comment: string; parent_id?: string }) {
     if (!body.nickname || !body.comment) {
       throw new BadRequestException('Nickname and comment are required');
     }
@@ -182,8 +238,55 @@ export class AnniversaryController {
       .from('comments')
       .insert([{ 
         nickname: body.nickname, 
-        comment: body.comment 
+        comment: body.comment,
+        parent_id: body.parent_id || null
       }]);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true, data };
+  }
+
+  @Post('comments/react')
+  async addReaction(@Body() body: { comment_id: string; emoji: string; nickname: string }) {
+    if (!body.comment_id || !body.emoji || !body.nickname) {
+      throw new BadRequestException('Comment ID, emoji, and nickname are required');
+    }
+
+    const client = this.supabaseService.getClient();
+    
+    // First, check if the comment exists
+    const { data: comments, error: fetchError } = await client
+      .from('comments')
+      .select('reactions')
+      .eq('id', body.comment_id)
+      .single();
+
+    if (fetchError || !comments) {
+      return { success: false, error: 'Comment not found' };
+    }
+
+    const currentReactions = comments.reactions || {};
+    // { "❤️": ["nick1", "nick2"], "😂": ["nick3"] }
+    
+    const reactionList = currentReactions[body.emoji] || [];
+    const index = reactionList.indexOf(body.nickname);
+    
+    if (index > -1) {
+      // Remove reaction if already exists (toggle)
+      reactionList.splice(index, 1);
+    } else {
+      // Add reaction
+      reactionList.push(body.nickname);
+    }
+    
+    const updatedReactions = { ...currentReactions, [body.emoji]: reactionList };
+    
+    const { data, error } = await client
+      .from('comments')
+      .update({ reactions: updatedReactions })
+      .eq('id', body.comment_id);
 
     if (error) {
       return { success: false, error: error.message };
