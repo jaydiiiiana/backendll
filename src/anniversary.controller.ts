@@ -90,7 +90,7 @@ export class AnniversaryController {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('photos')
-      .select('*')
+      .select('id, created_at, reactions, url:image_url') // Map image_url to url for frontend
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -104,8 +104,7 @@ export class AnniversaryController {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('photos')
-      .insert([{ url: body.url }]);
-
+      .insert([{ image_url: body.url }]);
     if (error) {
       return { success: false, error: error.message };
     }
@@ -153,7 +152,7 @@ export class AnniversaryController {
       // 3. Save to Database
       const { error: dbError } = await client
         .from('photos')
-        .insert([{ url: publicUrl, reactions: {} }]);
+        .insert([{ image_url: publicUrl, reactions: {} }]);
 
       if (dbError) {
         console.error('Supabase DB Error:', dbError);
@@ -175,18 +174,46 @@ export class AnniversaryController {
 
     const client = this.supabaseService.getClient();
     
-    // First, fetch existing reactions
-    const { data: photos, error: fetchError } = await client
+    // First, try to find by image_url (safe for both static and uploaded photos)
+    let photoRecord: any = null;
+    
+    // Always check by image_url first since it's the most reliable unique key we have across sets
+    const { data } = await client
       .from('photos')
-      .select('reactions')
-      .eq('id', body.photo_id)
+      .select('*')
+      .eq('image_url', body.photo_id)
       .single();
+    
+    photoRecord = data;
 
-    if (fetchError || !photos) {
-      return { success: false, error: 'Photo not found' };
+    // If not found, it might be a new static photo or a specific ID
+    if (!photoRecord) {
+      // If it looks like a URL/path, create it!
+      const isPath = body.photo_id.includes('/') || body.photo_id.includes('.');
+      if (isPath) {
+        const { data: newData, error: insertError } = await client
+          .from('photos')
+          .insert([{ image_url: body.photo_id, reactions: {} }])
+          .select()
+          .single();
+        
+        if (!insertError) photoRecord = newData;
+      } else {
+        // Try numerical ID lookup if it's just a number
+        const { data: dataById } = await client
+          .from('photos')
+          .select('*')
+          .eq('id', body.photo_id)
+          .single();
+        photoRecord = dataById;
+      }
     }
 
-    const currentReactions = photos.reactions || {};
+    if (!photoRecord) {
+      return { success: false, error: 'Photo not found and could not be initialized' };
+    }
+
+    const currentReactions = photoRecord.reactions || {};
     const reactionList = currentReactions[body.emoji] || [];
     const index = reactionList.indexOf(body.nickname);
     
@@ -198,15 +225,15 @@ export class AnniversaryController {
     
     const updatedReactions = { ...currentReactions, [body.emoji]: reactionList };
     
-    const { data, error } = await client
+    const { data: updateData, error: updateError } = await client
       .from('photos')
       .update({ reactions: updatedReactions })
-      .eq('id', body.photo_id);
+      .eq('id', photoRecord.id);
 
-    if (error) {
-      return { success: false, error: error.message };
+    if (updateError) {
+      return { success: false, error: updateError.message };
     }
-    return { success: true, data };
+    return { success: true, data: updateData };
   }
 
   @Get('comments')
