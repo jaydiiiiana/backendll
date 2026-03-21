@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, UseInterceptors, UploadedFile, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Param, Body, UseInterceptors, UploadedFile, BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import * as nodemailer from 'nodemailer';
 import { SupabaseService } from './supabase.service';
@@ -17,17 +17,17 @@ export class AnniversaryController {
 
     try {
       // Small query to test connection
-      const { data, error } = await client.from('_test_connection').select('*').limit(1);
+      const { data: testData, error: testError } = await client.from('_test_connection').select('*').limit(1);
+      const { data: storyData, error: storyError } = await client.from('stories').select('*').limit(1);
       
-      // We expect an error if the table doesn't exist, but it confirms connection
-      if (error && error.code !== 'PGRST116' && error.code !== '42P01') {
-         return { status: 'error', message: 'Supabase connection failed', error: error.message };
-      }
-
       return { 
         status: 'ok', 
         message: 'Supabase Admin Connection (Secret Key) is working!',
-        url: process.env.SUPABASE_URL
+        url: process.env.SUPABASE_URL,
+        tables: {
+          test: testError ? testError.message : 'found',
+          stories: storyError ? storyError.message : 'found'
+        }
       };
     } catch (e) {
       return { status: 'error', message: 'Unexpected error', error: e.message };
@@ -324,5 +324,64 @@ export class AnniversaryController {
     }
     return { success: true, data };
   }
+
+  @Post('upload-asset')
+  @UseInterceptors(FileInterceptor('file'))
+  async uploadAsset(@UploadedFile() file: any) {
+    const client = this.supabaseService.getClient();
+    if (!client || !file) return { success: false, error: 'Initialization error' };
+    try {
+      const fileExt = file.originalname.split('.').pop() || 'png';
+      const fileName = `${Date.now()}.${fileExt}`;
+      const filePath = `assets/${fileName}`;
+      const { data: uploadData, error: uploadError } = await client.storage
+        .from('anniversary')
+        .upload(filePath, file.buffer, { contentType: file.mimetype, cacheControl: '3600', upsert: false });
+      if (uploadError) throw new Error(uploadError.message);
+      const { data: { publicUrl } } = client.storage.from('anniversary').getPublicUrl(filePath);
+      return { success: true, url: publicUrl };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  }
+
+  @Get('stories')
+  async getStories() {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client.from('stories').select('*').order('created_at', { ascending: true });
+    if (error) return { success: false, error: error.message };
+    return { success: true, data };
+  }
+
+  @Post('stories')
+  async addStory(@Body() body: { title: string; letter: string; image_url: string; color?: string }) {
+    if (!body.title || !body.letter) throw new BadRequestException('Title and Letter are required');
+    const client = this.supabaseService.getClient();
+    const { data: insertData, error: insertError } = await client
+      .from('stories')
+      .insert([{ year_title: body.title, letter_content: body.letter, image_url: body.image_url, color_class: body.color || 'card-pink' }]);
+    if (insertError) return { success: false, error: insertError.message };
+    return { success: true, data: insertData };
+  }
+
+  @Put('stories/:id')
+  async updateStory(@Param('id') id: string, @Body() body: { title: string; letter: string; image_url: string; color?: string }) {
+    const client = this.supabaseService.getClient();
+    const { data: updateData, error: updateError } = await client
+      .from('stories')
+      .update({ year_title: body.title, letter_content: body.letter, image_url: body.image_url, color_class: body.color })
+      .eq('id', id);
+    if (updateError) return { success: false, error: updateError.message };
+    return { success: true, data: updateData };
+  }
+
+  @Delete('stories/:id')
+  async deleteStory(@Param('id') id: string) {
+    const client = this.supabaseService.getClient();
+    const { data: deleteData, error: deleteError } = await client.from('stories').delete().eq('id', id);
+    if (deleteError) return { success: false, error: deleteError.message };
+    return { success: true, data: deleteData };
+  }
 }
+
 
