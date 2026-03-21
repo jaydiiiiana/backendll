@@ -260,6 +260,11 @@ export class AnniversaryController {
       throw new BadRequestException('Please be kind! Your nickname or comment contains inappropriate words.');
     }
 
+    const words = body.comment.trim().split(/\s+/).filter(w => w.length > 0);
+    if (words.length < 2) {
+      throw new BadRequestException('Please write at least two words! ❤️');
+    }
+
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('comments')
